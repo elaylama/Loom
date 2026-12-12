@@ -3231,8 +3231,16 @@ public final class LoomRuntime {
                 return
             }
         }
-        if let added, trust < .app || written.isCollection, LoomRuntimeLimits.itemNodes(added) > removed.map(LoomRuntimeLimits.itemNodes) ?? 0 {
-            guard LoomRuntimeLimits.admits(.list(checkedCopy(slot, mutate))) else { return }
+        if let added, trust < .app || written.isCollection {
+            let nodes = LoomRuntimeLimits.itemNodes(added)
+            if let removed {
+                if nodes > LoomRuntimeLimits.itemNodes(removed) {
+                    guard LoomRuntimeLimits.admits(.list(checkedCopy(slot, mutate))) else { return }
+                }
+            } else {
+                guard nodes < LoomRuntimeLimits.valueNodes,
+                      LoomRuntimeLimits.consumed(slots[slot]) <= LoomRuntimeLimits.valueNodes - nodes else { return }
+            }
         }
         var value = Value.null
         swap(&value, &slots[slot])

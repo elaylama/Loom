@@ -210,4 +210,37 @@ final class LimitsTests: XCTestCase {
             XCTAssertFalse(LoomRuntimeLimits.isPlainImageName(name), name)
         }
     }
+
+    func testAppendingACollectionChargesTheExistingListAndTheNewItem() throws {
+        let group = Value.list(Array(repeating: .int(0), count: 1023))
+        let rows = Array(repeating: group, count: LoomRuntimeLimits.valueNodes / 1024 - 1)
+        let remaining = LoomRuntimeLimits.valueNodes - LoomRuntimeLimits.consumed(.list(rows))
+        let fits = Value.list(Array(repeating: .int(1), count: remaining - 1))
+        let over = Value.list(Array(repeating: .int(1), count: remaining))
+        XCTAssertTrue(LoomRuntimeLimits.admits(.list(rows + [fits])))
+        XCTAssertFalse(LoomRuntimeLimits.admits(.list(rows + [over])))
+
+        let r = try runtime("state rows = []\non add(item) { rows.append(item) }\nText(str(count(rows)))", trust: .app, state: ["rows": .list(rows)])
+        r.handle("add", [over])
+        XCTAssertEqual(r.value(of: "rows")?.asList?.count, rows.count)
+        r.handle("add", [fits])
+        XCTAssertEqual(r.value(of: "rows")?.asList?.count, rows.count + 1)
+        XCTAssertEqual(r.value(of: "rows")?.asList?.last, fits)
+        r.handle("add", [.list([])])
+        XCTAssertEqual(r.value(of: "rows")?.asList?.count, rows.count + 1)
+        r.handle("add", [.int(5)])
+        XCTAssertEqual(r.value(of: "rows")?.asList?.last, .int(5))
+    }
+
+    func testAppendChecksDepthInsideTheList() throws {
+        var item = Value.int(1)
+        for _ in 1..<LoomRuntimeLimits.valueDepth { item = .list([item]) }
+        let deeper = Value.list([item])
+        XCTAssertTrue(LoomRuntimeLimits.admits(deeper))
+        let r = try runtime("state rows = []\non add(item) { rows.append(item) }\nText(str(count(rows)))", trust: .app)
+        r.handle("add", [deeper])
+        XCTAssertEqual(r.value(of: "rows"), .list([]))
+        r.handle("add", [item])
+        XCTAssertEqual(r.value(of: "rows"), .list([item]))
+    }
 }
