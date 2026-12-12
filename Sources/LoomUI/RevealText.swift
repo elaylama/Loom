@@ -20,10 +20,15 @@ extension TextBox {
     func revealPaths(_ counts: [Int], origin: CGPoint, bounds: CGRect) -> [CGPath] {
         var bands: [(range: NSRange, rect: CGRect)] = []
         var top: CGFloat = 0
-        return counts.map { count in
-            let path = CGMutablePath()
-            guard count > 0 else { return path }
-            for i in lines.indices {
+        let prefix = lines.count > 1 ? CGMutablePath() : nil
+        var completed = 0
+        var prefixEnd = 0
+        func path(for count: Int) -> CGPath {
+            guard count > 0 else { return CGMutablePath() }
+            let copy = completed > 0 && count >= prefixEnd ? prefix?.mutableCopy() : nil
+            let path = copy ?? CGMutablePath()
+            let start = copy == nil ? 0 : completed
+            for i in start..<lines.count {
                 if i == bands.count {
                     var descent: CGFloat = 0, leading: CGFloat = 0
                     CTLineGetTypographicBounds(lines[i], nil, &descent, &leading)
@@ -35,6 +40,11 @@ extension TextBox {
                 let (range, rect) = bands[i]
                 if count >= NSMaxRange(range) {
                     path.addRect(rect)
+                    if i == completed, let prefix {
+                        prefix.addRect(rect)
+                        prefixEnd = max(prefixEnd, NSMaxRange(range))
+                        completed += 1
+                    }
                 } else {
                     if count > range.location {
                         let width = origin.x + origins[i].x + CTLineGetOffsetForStringIndex(lines[i], count, nil)
@@ -45,5 +55,9 @@ extension TextBox {
             }
             return path
         }
+        if let first = counts.first, let last = counts.last, first > last {
+            return counts.reversed().map(path).reversed()
+        }
+        return counts.map(path)
     }
 }

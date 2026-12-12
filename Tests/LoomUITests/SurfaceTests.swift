@@ -312,4 +312,29 @@ final class SurfaceTests: XCTestCase {
         XCTAssertTrue(a.sublayers?.isEmpty ?? true)
         _ = window
     }
+
+    func testTextRevealKeepsEarlierPathsIndependentOfLaterLines() throws {
+        let (view, window) = try render("""
+        Text("First\\nSecond\\nThird\\nFinal line").lineLimit(0).frame(width: 180).id("copy")
+            .keyframes(reveal: [0, 8], duration: 1)
+        """)
+        let text = try XCTUnwrap(try layer(view, "copy") as? TextLayer)
+        let box = try XCTUnwrap(text.box)
+        guard box.lines.count == 4 else { return XCTFail("Expected four lines") }
+        let start = box.lineRange(3).location
+        let origin = TextLayer.origin(box, bounds: text.bounds, inset: text.inset, align: text.align)
+        let counts = [box.string.length, start, 1, start + 1, 0, start, -1]
+        let paths = box.revealPaths(counts, origin: origin, bounds: text.bounds)
+        for (index, count) in counts.enumerated() {
+            XCTAssertEqual(paths[index], box.revealPaths([count], origin: origin, bounds: text.bounds)[0])
+        }
+        let prefix = paths[1].boundingBoxOfPath
+        XCTAssertEqual(paths[0].boundingBoxOfPath, text.bounds)
+        XCTAssertLessThan(prefix.height, text.bounds.height)
+        XCTAssertTrue(paths[3].contains(CGPoint(x: 2, y: prefix.maxY + 1)))
+        XCTAssertFalse(paths[3].contains(CGPoint(x: 170, y: prefix.maxY + 1)))
+        XCTAssertTrue(paths[4].isEmpty)
+        XCTAssertTrue(paths[6].isEmpty)
+        _ = window
+    }
 }
