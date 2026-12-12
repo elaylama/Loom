@@ -421,7 +421,7 @@ public final class LoomPhysicsPlugin: LoomViewPlugin {
             wakeDeformables()
             rebuildBounds()
         }
-        var seen = Set<ObjectIdentifier>()
+        var seen = Set<ObjectIdentifier>(minimumCapacity: bodies.count)
         var tilemapSeen = Set<ObjectIdentifier>()
         var deformableSeen = Set<ObjectIdentifier>()
         var brokenSeen: [ObjectIdentifier: Value] = [:]
@@ -437,12 +437,16 @@ public final class LoomPhysicsPlugin: LoomViewPlugin {
                     continue
                 }
                 if child.style.body != .null {
-                    if LoomPhysicsPlugin.isLetters(child.style.body) {
-                        if !child.style.hidden { letterHosts[ObjectIdentifier(child)] = LetterHost(element: child, origin: CGPoint(x: o.x + child.style.offsetX, y: o.y + child.style.offsetY)) }
-                        continue
-                    }
+                    guard !child.style.hidden, case let .record(spec) = child.style.body else { continue }
                     let key = ObjectIdentifier(child)
-                    if !child.style.hidden, case let .record(spec) = child.style.body {
+                    let existing = index[key]
+                    if let i = existing, bodies[i].spec == child.style.body, bodies[i].size == child.frame.size {
+                        updateBody(at: i, element: child, origin: origin)
+                    } else {
+                        if LoomPhysicsPlugin.isLetters(child.style.body) {
+                            letterHosts[key] = LetterHost(element: child, origin: CGPoint(x: o.x + child.style.offsetX, y: o.y + child.style.offsetY))
+                            continue
+                        }
                         if let type = spec["type"]?.asString, let kind = ParticleKind(rawValue: type) {
                             if syncDeformable(child, origin: origin, kind: kind, spec: spec) { changed = true }
                             deformableSeen.insert(key)
@@ -453,9 +457,11 @@ public final class LoomPhysicsPlugin: LoomViewPlugin {
                             (child.renderObject as? CALayer)?.opacity = 0
                             continue
                         }
-                        if sync(child, origin: origin) { changed = true }
-                        seen.insert(key)
+                        if let i = existing { remove(at: i) }
+                        guard addBody(child, origin: origin, spec: spec) else { continue }
+                        changed = true
                     }
+                    seen.insert(key)
                 } else {
                     if collect, !child.style.id.isEmpty { anchors[child.style.id] = CGPoint(x: o.x + child.frame.width / 2 + child.style.offsetX, y: o.y + child.frame.height / 2 + child.style.offsetY) }
                     walk(child, o)
@@ -612,33 +618,30 @@ public final class LoomPhysicsPlugin: LoomViewPlugin {
         return (layout, CGPoint(x: layout.x + e.style.offsetX, y: layout.y + e.style.offsetY))
     }
 
-    func sync(_ e: Element, origin: CGPoint) -> Bool {
+    private func updateBody(at i: Int, element e: Element, origin: CGPoint) {
+        let (layout, start) = center(of: e, origin: origin)
+        if bodies[i].joint != e.style.joint {
+            dropJoints(owner: bodies[i].id)
+            bodies[i].joint = e.style.joint
+            bodies[i].brokenJoints.removeAll()
+            bodies[i].jointsBuilt = e.style.joint == .null
+            if !bodies[i].jointsBuilt { pendingJoints = true }
+        }
+        if bodies[i].layoutCenter != layout, bodies[i].joint != .null { followLayout(bodies[i].id, start) }
+        bodies[i].layoutCenter = layout
+        if !bodies[i].dynamic {
+            let p = V2(Float(start.x), Float(start.y)) / config.scale
+            if world.position(bodies[i].id) != p {
+                world.setTransform(bodies[i].id, position: p, angle: world.angle(bodies[i].id))
+                wakeDeformables()
+            }
+        }
+    }
+
+    private func addBody(_ e: Element, origin: CGPoint, spec r: LoomRecord) -> Bool {
+        guard bodies.count < config.maxBodies, e.frame.width > 0, e.frame.height > 0 else { return false }
         let key = ObjectIdentifier(e)
         let (layout, start) = center(of: e, origin: origin)
-        if let i = index[key] {
-            if bodies[i].spec == e.style.body && bodies[i].size == e.frame.size {
-                if bodies[i].joint != e.style.joint {
-                    dropJoints(owner: bodies[i].id)
-                    bodies[i].joint = e.style.joint
-                    bodies[i].brokenJoints.removeAll()
-                    bodies[i].jointsBuilt = e.style.joint == .null
-                    if !bodies[i].jointsBuilt { pendingJoints = true }
-                }
-                if bodies[i].layoutCenter != layout, bodies[i].joint != .null { followLayout(bodies[i].id, start) }
-                bodies[i].layoutCenter = layout
-                if !bodies[i].dynamic {
-                    let p = V2(Float(start.x), Float(start.y)) / config.scale
-                    if world.position(bodies[i].id) != p {
-                        world.setTransform(bodies[i].id, position: p, angle: world.angle(bodies[i].id))
-                        wakeDeformables()
-                    }
-                }
-                return false
-            }
-            remove(at: i)
-        }
-        guard bodies.count < config.maxBodies, e.frame.width > 0, e.frame.height > 0 else { return false }
-        guard case let .record(r) = e.style.body else { return false }
         let s = config.scale
         let typeName = r["type"]?.asString ?? "dynamic"
         let platformer = typeName == "platformer"

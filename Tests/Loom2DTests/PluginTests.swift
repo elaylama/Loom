@@ -250,4 +250,96 @@ final class PluginTests: XCTestCase {
         let l = v.renderedFrame(label)
         XCTAssertEqual(l.minY - rendered.minY, v.absoluteFrame(label).minY - v.absoluteFrame(box).minY, accuracy: 0.5)
     }
+
+    func testRemovingABodyWhileAnotherShrinksToZero() throws {
+        let v = try view("""
+        state show = true
+        state width = 24
+        Physics {
+            if show {
+                Rect().frame(width: 20, height: 20).body(.dynamic).id("first")
+            }
+            Rect().frame(width: width, height: 20).body(.dynamic).id("second")
+        }.frame(width: 300, height: 200)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
+        XCTAssertEqual(p.bodies.count, 2)
+        let first = try XCTUnwrap(v.element(withId: "first"))
+        v.runtime.set("show", .bool(false))
+        v.runtime.set("width", .int(0))
+        v.updateNow()
+        XCTAssertNil(v.element(withId: "first"))
+        XCTAssertEqual(p.bodies.count, 0)
+        XCTAssertEqual(p.world.bodyCount, 1)
+        v.runtime.set("width", .int(24))
+        v.updateNow()
+        XCTAssertNil(p.index[ObjectIdentifier(first)])
+        XCTAssertEqual(p.bodies.count, 1)
+        XCTAssertNotNil(p.body(named: "second"))
+    }
+
+    func testRefusedReplacementDoesNotKeepARemovedBodyAtTheLimit() throws {
+        let v = try view("""
+        state items = [1]
+        Physics(maxBodies: 1) {
+            for i in items key i {
+                Rect().frame(width: 20, height: 20).body(.dynamic).id("item\\(i)")
+            }
+        }.frame(width: 300, height: 200)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
+        let first = try XCTUnwrap(v.element(withId: "item1"))
+        v.runtime.set("items", .list([.int(2)]))
+        v.updateNow()
+        guard p.index[ObjectIdentifier(first)] == nil else { return XCTFail("Removed body still occupies the only slot") }
+        v.updateNow()
+        XCTAssertEqual(p.bodies.count, 1)
+        XCTAssertNotNil(p.body(named: "item2"))
+    }
+
+    func testUnchangedBodiesStillFollowOffsetsAndJointEdits() throws {
+        let v = try view("""
+        state x = 20
+        state speed = 0
+        Physics(gravity: [0, 0]) {
+            Rect().frame(width: 20, height: 20).offset(x: x, y: 120).body(.static).id("pad")
+            Circle().frame(width: 30, height: 30).offset(x: 180, y: 50).body(.dynamic).joint(kind: .revolute, motor: speed).id("wheel")
+        }.frame(width: 400, height: 300)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
+        let pad = p.bodies[try XCTUnwrap(p.body(named: "pad"))].id
+        let wheel = p.bodies[try XCTUnwrap(p.body(named: "wheel"))].id
+        let start = p.world.position(pad)
+        p.world.setLinearVelocity(wheel, SIMD2<Float>(1, 2))
+        v.runtime.set("x", .int(100))
+        v.runtime.set("speed", .int(90))
+        v.updateNow()
+        v.updateNow()
+        XCTAssertEqual(p.bodies[try XCTUnwrap(p.body(named: "pad"))].id, pad)
+        XCTAssertEqual(p.bodies[try XCTUnwrap(p.body(named: "wheel"))].id, wheel)
+        XCTAssertEqual(p.world.position(pad).x, start.x + 80 / p.config.scale, accuracy: 0.0001)
+        XCTAssertEqual(p.world.linearVelocity(wheel), SIMD2<Float>(1, 2))
+        XCTAssertEqual(p.world.jointCount, 1)
+        run(p, seconds: 0.25)
+        XCTAssertGreaterThan(abs(p.world.angularVelocity(wheel)), 0.5)
+    }
+
+    func testReclassifiesTheSameElementWhenItsBodyChangesKind() throws {
+        let v = try view("""
+        state soft = false
+        Physics {
+            Circle().frame(width: 40, height: 40).body(soft ? .soft : .dynamic).id("shape")
+        }.frame(width: 200, height: 200)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomPhysicsPlugin.self))
+        let shape = try XCTUnwrap(v.element(withId: "shape"))
+        for soft in [false, true, false] {
+            v.runtime.set("soft", .bool(soft))
+            v.updateNow()
+            XCTAssertTrue(shape === v.element(withId: "shape"))
+            XCTAssertEqual(p.bodies.count, soft ? 0 : 1)
+            XCTAssertEqual(p.deformables.count, soft ? 1 : 0)
+            XCTAssertEqual(p.index[ObjectIdentifier(shape)] != nil, !soft)
+        }
+    }
 }
