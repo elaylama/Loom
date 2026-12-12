@@ -55,4 +55,47 @@ final class PreludeConstantsTests: XCTestCase {
         })
         XCTAssertEqual(LoomRuntime(document: shadowed).root.style.text, "3")
     }
+
+    func testModuleDataPreservesFunctionCodeAndLambdaSites() throws {
+        let source = #"""
+        import cards from "./cards.loom"
+        state items = ["A", "B"]
+        Text(cards.titles(items, cards.style.suffixes[0]))
+        """#
+        func compile(_ suffix: String) throws -> Document {
+            let cards = """
+            let style = ["suffixes": [\(suffix), "?"]]
+            func titles(items, suffix) = join(map(items, x => x + suffix), ",")
+            """
+            return try LoomCompiler.compile(source, modules: { path, _ in
+                LoomModuleSource(id: path, text: cards)
+            })
+        }
+        let literal = try compile(#""!""#)
+        let computed = try compile(#"trim(" ! ")"#)
+        XCTAssertEqual(LoomRuntime(document: literal).root.style.text, "A!,B!")
+        XCTAssertEqual(literal.encoded(), computed.encoded())
+        let symbols = try XCTUnwrap(literal.symbols)
+        XCTAssertTrue(symbols.exprs.values.contains { $0.kind == .lambda })
+        XCTAssertEqual(symbols.exprs, computed.symbols?.exprs)
+    }
+
+    func testFunctionReadingModuleRecordStillUsesFoldedValue() throws {
+        let source = #"""
+        import cards from "./cards.loom"
+        Text(cards.caption())
+        """#
+        let cards = #"""
+        let style = ["caption": "Inbox"]
+        func caption() = style.caption
+        """#
+        let document = try LoomCompiler.compile(source, modules: { path, _ in
+            LoomModuleSource(id: path, text: cards)
+        })
+        XCTAssertEqual(LoomRuntime(document: document).root.style.text, "Inbox")
+        let symbols = try XCTUnwrap(document.symbols)
+        let index = try XCTUnwrap(symbols.exprs.first { $0.value.name == "caption" }?.key)
+        let code = document.exprs[Int(index)].code
+        XCTAssertEqual(code.first, .push(.record(["caption": .string("Inbox")])))
+    }
 }

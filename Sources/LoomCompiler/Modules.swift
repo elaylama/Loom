@@ -332,6 +332,7 @@ extension Codegen {
         guard let (expression, loc) = modules.constants[key] else { return false }
         guard constantStack.count < 64, constantStack.insert(key).inserted else { throw error("module constant cycle at \(name)", loc) }
         defer { constantStack.remove(key) }
+        emittedModuleConstant = true
         try emit(expression, Scope(parent: nil, module: modules.origins[key] ?? 0), &code)
         return true
     }

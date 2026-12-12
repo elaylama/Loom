@@ -243,6 +243,7 @@ struct Codegen {
     var inlining: Set<String> = []
     var inlineDepth = 0
     var inlineEnabled = true
+    var emittedModuleConstant = false
     var resolvedActionFunctions: [String: ActionFuncAST] = [:]
     var pendingCPSActions: [CPSWorkItem] = []
     var generatedActionCount = 0
@@ -346,6 +347,19 @@ struct Codegen {
         CompileError(message: m, line: l?.line ?? 0, column: l?.column ?? 0)
     }
 
+    private static func isLiteralData(_ expression: ExprAST, budget: inout Int) -> Bool {
+        switch expression {
+        case .literal, .enumCase: return true
+        case let .list(items):
+            budget -= items.count
+            return budget >= 0 && items.allSatisfy { isLiteralData($0, budget: &budget) }
+        case let .record(fields):
+            budget -= fields.count
+            return budget >= 0 && fields.allSatisfy { isLiteralData($0.1, budget: &budget) }
+        default: return false
+        }
+    }
+
     mutating func run() throws -> Document {
         var state: [StateSlot] = []
         let global = Scope(parent: nil)
@@ -355,15 +369,21 @@ struct Codegen {
         }
         try validateDeclarations()
         try compileFunctions()
-        if let modules {
+        if let modules, !modules.orderedConstants.isEmpty {
+            let functionsUseConstants = emittedModuleConstant
+            var dataBudget = functionsUseConstants ? 0 : exprs.reduce(0) { $0 + $1.code.count }
+            var recompileFunctions = false
             for name in modules.orderedConstants {
                 guard let (expression, loc) = modules.constants[name] else { continue }
                 guard let value = try constant(expression, Scope(parent: nil, module: modules.origins[name] ?? 0)) else {
                     throw error(foldExceeded ? Codegen.foldBudgetMessage("module let \(name)") : "module let needs a constant initial value", loc)
                 }
                 moduleValues[name] = value
+                if recompileFunctions { continue }
+                if case .literal = expression { continue }
+                recompileFunctions = functionsUseConstants || !Self.isLiteralData(expression, budget: &dataBudget)
             }
-            if !moduleValues.isEmpty {
+            if recompileFunctions {
                 exprs.removeAll(keepingCapacity: true)
                 exprIndex.removeAll(keepingCapacity: true)
                 userFunctions.removeAll(keepingCapacity: true)
